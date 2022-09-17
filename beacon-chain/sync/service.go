@@ -219,6 +219,7 @@ type Service struct {
 	selfBuildSeenProposers               map[primitives.ValidatorIndex]struct{}
 	pendingPayloadAttestations           map[[32]byte][]*ethpb.PayloadAttestationMessage
 	pendingPayloadAttestationLock        sync.RWMutex
+	marlinSendChan                       chan *pubsub.Message
 }
 
 // NewService initializes new regular sync service.
@@ -241,6 +242,7 @@ func NewService(ctx context.Context, opts ...Option) *Service {
 		pendingPayloadEnvelopes:    make(map[[32]byte]map[uint64]*ethpb.SignedExecutionPayloadEnvelope),
 		selfBuildSeenProposers:     make(map[primitives.ValidatorIndex]struct{}),
 		pendingPayloadAttestations: make(map[[32]byte][]*ethpb.PayloadAttestationMessage),
+		marlinSendChan:             make(chan *pubsub.Message),
 	}
 
 	for _, opt := range opts {
@@ -340,11 +342,11 @@ func (s *Service) Start() {
 	})
 	s.cfg.p2p.AddPingMethod(s.sendPingRequest)
 
-	s.processPendingBlocksQueue()
-	s.processPendingPayloadEnvelopeQueue()
+	// s.processPendingBlocksQueue()
+	// s.processPendingPayloadEnvelopeQueue()
 	go s.runLatePayloadRequest()
 	s.maintainPeerStatuses()
-	s.resyncIfBehind()
+	// s.resyncIfBehind()
 
 	// Update sync metrics.
 	async.RunEvery(s.ctx, syncMetricsInterval, s.updateMetrics)
@@ -362,6 +364,8 @@ func (s *Service) Start() {
 	if err := s.maintainCustodyInfo(); err != nil {
 		log.WithError(err).Error("Failed to maintain custody info")
 	}
+
+	go s.marlinService("127.0.0.1:5401", s.marlinSendChan)
 }
 
 // Stop the regular sync service.

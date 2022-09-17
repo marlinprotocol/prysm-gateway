@@ -224,8 +224,8 @@ func (s *Service) Start() {
 	}
 	s.InitFastConfirmation()
 	s.spawnProcessAttestationsRoutine()
-	go s.runLateBlockTasks()
-	go s.runLatePayloadTasks()
+	// go s.runLateBlockTasks()
+	// go s.runLatePayloadTasks()
 	go s.runGloasDepositWarmup()
 }
 
