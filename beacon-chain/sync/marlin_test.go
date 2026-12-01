@@ -210,6 +210,8 @@ func (m *marlinTestP2P) PublishToTopic(ctx context.Context, topic string, data [
 }
 
 func newMarlinTestService(t *testing.T, block bool) (*Service, *marlinTestP2P, context.CancelFunc) {
+	params.SetupTestConfigCleanup(t)
+	params.BeaconConfig().InitializeForkSchedule()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	m := &marlinTestP2P{TestP2P: p2ptest.NewTestP2P(t), block: block, done: make(chan error, 16)}
