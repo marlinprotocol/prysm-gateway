@@ -226,7 +226,7 @@ func (s *Service) Start() {
 	s.spawnProcessAttestationsRoutine()
 	// go s.runLateBlockTasks()
 	// go s.runLatePayloadTasks()
-	go s.runGloasDepositWarmup()
+	// go s.runGloasDepositWarmup()
 }
 
 // Stop the blockchain service's main event loop and associated goroutines.
