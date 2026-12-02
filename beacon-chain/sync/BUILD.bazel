@@ -18,6 +18,7 @@ go_library(
         "fuzz_exports.go",  # keep
         "late_payload_request.go",
         "log.go",
+        "marlin.go",
         "metrics.go",
         "once.go",
         "options.go",
