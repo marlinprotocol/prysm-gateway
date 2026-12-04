@@ -1,0 +1,160 @@
+# Builds the Marlin gateway's beacon-chain binary and attaches it to a GitHub
+# Release. Tags look like v7.3.2-marlin.1: the upstream Prysm version the
+# branch is based on, then a Marlin release number.
+#
+# Two ways to start it:
+# - Actions tab, "Release gateway", Run workflow: enter the tag and the
+#   branch to release (marlin/v7.3.2 by default). If the tag doesn't exist
+#   yet, the run creates it on the head of that branch.
+# - Push the tag yourself.
+#
+# Pull requests run the build only, so a change to the build is proven
+# before it is merged.
+name: Release gateway
+
+on:
+  push:
+    tags:
+      - "v*-marlin.*"
+  pull_request:
+    paths:
+      - .github/workflows/release-gateway.yml
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, vX.Y.Z-marlin.N (created on the branch below if it doesn't exist)"
+        required: true
+        type: string
+      branch:
+        description: "Branch to tag when the tag doesn't exist yet"
+        required: true
+        default: marlin/v7.3.2
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Check the tag, creating it if needed
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          BRANCH: ${{ inputs.branch }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-marlin\.[0-9]+$ ]]; then
+            echo "::error::tag must look like v7.3.2-marlin.1, got $TAG"
+            exit 1
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo "tag $TAG exists at $(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)"
+            exit 0
+          fi
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then
+            echo "::error::tag $TAG does not exist"
+            exit 1
+          fi
+          SHA="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" --jq .object.sha)"
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$SHA" >/dev/null
+          echo "created tag $TAG on $BRANCH at $SHA"
+
+  build:
+    needs: check
+    # On pull requests check is skipped and the build runs on the PR head.
+    if: ${{ !cancelled() && (needs.check.result == 'success' || (github.event_name == 'pull_request' && needs.check.result == 'skipped')) }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            suffix: linux_amd64
+            goarch: amd64
+          - runner: ubuntu-24.04-arm
+            suffix: linux_arm64
+            goarch: arm64
+    runs-on: ${{ matrix.runner }}
+    # Building on Ubuntu 20.04 keeps the binary's glibc requirement at 2.31.
+    container: ubuntu:20.04
+    timeout-minutes: 60
+    steps:
+      - name: Install the build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential git ca-certificates curl file
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || '' }}
+          persist-credentials: false
+
+      - name: Install Go
+        env:
+          GOARCH_DL: ${{ matrix.goarch }}
+        run: |
+          GO_VERSION="$(sed -n 's/^go //p' go.mod)"
+          curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${GOARCH_DL}.tar.gz" | tar -C /usr/local -xz
+          echo /usr/local/go/bin >> "$GITHUB_PATH"
+
+      - name: Build and check the binary
+        env:
+          TAG: ${{ github.event_name == 'pull_request' && 'pr-build' || inputs.tag || github.ref_name }}
+          SUFFIX: ${{ matrix.suffix }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          COMMIT="$(git rev-parse HEAD)"
+          DATE="$(git show -s --format=%cI HEAD)"
+          DATE_UNIX="$(git show -s --format=%ct HEAD)"
+          V=github.com/OffchainLabs/prysm/v7/runtime/version
+          mkdir -p dist
+          CGO_ENABLED=1 go build -trimpath \
+            -ldflags "-s -w -X $V.gitTag=$TAG -X $V.gitCommit=$COMMIT -X $V.buildDate=$DATE -X $V.buildDateUnix=$DATE_UNIX" \
+            -o "dist/beacon-chain-$SUFFIX" ./cmd/beacon-chain
+          file "dist/beacon-chain-$SUFFIX"
+          "dist/beacon-chain-$SUFFIX" --version
+          cd dist && sha256sum "beacon-chain-$SUFFIX" > "beacon-chain-$SUFFIX.sha256"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binaries-${{ matrix.suffix }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    if: github.event_name != 'pull_request'
+    needs: [check, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: binaries-*
+          path: dist
+          merge-multiple: true
+
+      - name: Attach the binaries to the release
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          cat ./*.sha256 > SHA256SUMS
+          rm ./*.sha256
+          cat SHA256SUMS
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # A published binary is never replaced; delete the old assets by
+            # hand to upload a new build.
+            echo "::error::release $TAG already exists"
+            exit 1
+          fi
+          COMMIT="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)"
+          gh release create "$TAG" ./* -R "$GITHUB_REPOSITORY" --verify-tag \
+            --title "prysm-gateway $TAG" \
+            --notes "The Marlin gateway's beacon-chain for Linux (x86_64, arm64), built from $COMMIT. Checksums are in SHA256SUMS. Needs glibc 2.31 or newer."
