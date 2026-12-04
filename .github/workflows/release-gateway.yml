@@ -1,10 +1,16 @@
 # Builds the Marlin gateway's beacon-chain binary and attaches it to a GitHub
-# Release. Pushing a tag such as v7.3.2-marlin.1 (the upstream Prysm version
-# the branch is based on, then a Marlin release number) starts it; it can
-# also be run by hand from the Actions tab for an existing tag. Pull requests
-# run the build only, so a change to the build is proven before it is merged.
-name: Release gateway
-
+# Release. Tags look like v7.3.2-marlin.1: the upstream Prysm version the
+# branch is based on, then a Marlin release number.
+#
+# To release, either:
+# - on the Releases page, draft a new release, enter the new tag, pick
+#   marlin/v7.3.2 as the target and publish it; or
+# - push the tag.
+# The new tag starts this workflow. It adds the binaries to a release made on
+# the Releases page, or creates the release when there is none.
+#
+# Pull requests run the build only, so a change to the build is proven
+# before it is merged.
 on:
   push:
     tags:
@@ -127,10 +133,18 @@ jobs:
           rm ./*.sha256
           cat SHA256SUMS
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            # A published binary is never replaced; delete the old assets by
+            # A release made on the Releases page gets the binaries added. A
+            # published binary is never replaced: delete the old assets by
             # hand to upload a new build.
-            echo "::error::release $TAG already exists"
-            exit 1
+            EXISTING="$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+            for f in ./*; do
+              if grep -qxF "$(basename "$f")" <<<"$EXISTING"; then
+                echo "::error::release $TAG already has $(basename "$f")"
+                exit 1
+              fi
+            done
+            gh release upload "$TAG" ./* -R "$GITHUB_REPOSITORY"
+            exit 0
           fi
           COMMIT="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)"
           gh release create "$TAG" ./* -R "$GITHUB_REPOSITORY" --verify-tag \
